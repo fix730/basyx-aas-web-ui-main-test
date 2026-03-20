@@ -10,7 +10,7 @@
                     class="my-1"
                     density="default"
                     :multiple="true"
-                    :accept="['.aasx', '.json', '.xml']"></v-file-upload>
+                    :accept="['.aasx', '.json','.kbl', '.xml']"></v-file-upload>
                 <!-- Options -->
                 <v-label class="mt-5">Options</v-label>
                 <v-radio-group v-model="uploadMode" density="compact" class="mt-4" hide-details>

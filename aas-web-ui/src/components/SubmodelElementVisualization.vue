@@ -28,7 +28,7 @@
                     "
                     :submodel-element-data="submodelElementData"></CADPreview>
                 <XMLPreview
-                    v-if="submodelElementData?.contentType && submodelElementData.contentType.includes('xml')"
+                    v-if="submodelElementData?.contentType && submodelElementData.contentType.includes('xml') "
                     :submodel-element-data="submodelElementData"></XMLPreview>
                 <JSONPreview
                     v-if="submodelElementData?.contentType && submodelElementData.contentType.includes('json')"

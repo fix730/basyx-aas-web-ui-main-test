@@ -77,6 +77,8 @@ export function detectImportFileKind(fileName: string): 'aasx' | 'json' | 'xml' 
     if (normalized.endsWith('.aasx')) return 'aasx';
     if (normalized.endsWith('.json')) return 'json';
     if (normalized.endsWith('.xml')) return 'xml';
+    if (normalized.endsWith('.kbl')) return 'xml';
+    if (normalized.endsWith('.vec')) return 'xml';
 
     return 'unknown';
 }

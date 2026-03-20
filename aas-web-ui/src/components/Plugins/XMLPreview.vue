@@ -77,6 +77,35 @@
                 </div>
                 <div v-else-if="!xmlContent" class="no-content pa-4 text-center">No XML content available</div>
                 <div v-else class="xml-container" :class="{ 'word-wrap-enabled': wordWrapEnabled }">
+                    <div v-if="xmlTableOfContents.length > 0" class="xml-toc">
+                        <div class="xml-toc-title">Contents</div>
+                        <div
+                            v-for="entry in visibleTocEntries"
+                            :key="entry.id"
+                            class="xml-toc-item"
+                            :style="{ paddingLeft: `${Math.min(entry.level, 6) * 12 + 8}px` }">
+                            <button
+                                v-if="entry.hasChildren"
+                                type="button"
+                                class="xml-toc-toggle"
+                                :title="isTocEntryCollapsed(entry.id) ? 'Expand section' : 'Collapse section'"
+                                @click.stop="toggleTocEntry(entry.id)">
+                                <v-icon size="x-small">
+                                    {{ isTocEntryCollapsed(entry.id) ? 'mdi-chevron-right' : 'mdi-chevron-down' }}
+                                </v-icon>
+                            </button>
+                            <span v-else class="xml-toc-toggle-placeholder"></span>
+                            <button
+                                type="button"
+                                class="xml-toc-link"
+                                :class="{ 'xml-toc-item-active': activeTocLine === entry.lineNumber }"
+                                :title="entry.path"
+                                @click="navigateToTocEntry(entry.lineNumber)">
+                                <span class="xml-toc-label">{{ entry.label }}</span>
+                                <span class="xml-toc-line">L{{ entry.lineNumber }}</span>
+                            </button>
+                        </div>
+                    </div>
                     <!-- Line numbers column -->
                     <div v-if="showLineNumbers" ref="lineNumbersContainer" class="line-numbers">
                         <div
@@ -130,11 +159,40 @@
     const currentSearchIndex = ref<number>(0);
     const highlightedLineNumbers = ref<number[]>([]);
     const lineNumbersContainer = ref<HTMLElement | null>(null);
+    const activeTocLine = ref<number | null>(null);
+    type XmlTocEntry = {
+        id: string;
+        label: string;
+        level: number;
+        lineNumber: number;
+        path: string;
+        parentId: string | null;
+        hasChildren: boolean;
+    };
+    const xmlTableOfContents = ref<XmlTocEntry[]>([]);
+    const collapsedTocEntries = ref<Record<string, boolean>>({});
 
     // Computed properties
     const lineCount = computed(() => {
         if (!formattedXml.value) return 0;
         return formattedXml.value.split('\n').length;
+    });
+    const visibleTocEntries = computed(() => {
+        const idToEntryMap = new Map(xmlTableOfContents.value.map((entry) => [entry.id, entry]));
+
+        return xmlTableOfContents.value.filter((entry) => {
+            let parentId = entry.parentId;
+
+            while (parentId) {
+                if (collapsedTocEntries.value[parentId]) {
+                    return false;
+                }
+
+                parentId = idToEntryMap.get(parentId)?.parentId ?? null;
+            }
+
+            return true;
+        });
     });
 
     // Composables
@@ -159,6 +217,7 @@
     // Apply highlighting whenever xmlContent changes
     watch(xmlContent, () => {
         highlightXml();
+        buildXmlTableOfContents(xmlContent.value);
     });
 
     // Reset search when XML content changes
@@ -166,6 +225,7 @@
         searchQuery.value = '';
         searchResults.value = [];
         highlightedLineNumbers.value = [];
+        activeTocLine.value = null;
     });
 
     // Watch for search query changes
@@ -220,6 +280,19 @@
         scrollToLine(lineNumber);
     }
 
+    function navigateToTocEntry(lineNumber: number): void {
+        highlightedLineNumbers.value = [lineNumber];
+        scrollToLine(lineNumber);
+    }
+
+    function toggleTocEntry(entryId: string): void {
+        collapsedTocEntries.value[entryId] = !collapsedTocEntries.value[entryId];
+    }
+
+    function isTocEntryCollapsed(entryId: string): boolean {
+        return collapsedTocEntries.value[entryId] ?? true;
+    }
+
     function scrollToLine(lineNumber: number): void {
         nextTick(() => {
             if (!xmlContainer.value) return;
@@ -227,9 +300,110 @@
             const lineHeight = 21;
             const containerTop = xmlContainer.value.getBoundingClientRect().top;
             const scrollTo = (lineNumber - 1) * lineHeight;
+            activeTocLine.value = lineNumber;
 
             xmlContainer.value.scrollTop = scrollTo - containerTop - 100;
         });
+    }
+
+    function buildXmlTableOfContents(xml: string): void {
+        if (!xml) {
+            xmlTableOfContents.value = [];
+            collapsedTocEntries.value = {};
+            return;
+        }
+
+        const lines = xml.split('\n');
+        const stack: { id: string; tagName: string }[] = [];
+        const entries: XmlTocEntry[] = [];
+        const maxEntries = 300;
+
+        for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+            const line = lines[lineIndex];
+            const matches = line.match(/<[^>]+>/g);
+
+            if (!matches) continue;
+
+            for (const token of matches) {
+                const trimmedToken = token.trim();
+
+                if (
+                    !trimmedToken ||
+                    trimmedToken.startsWith('<?') ||
+                    trimmedToken.startsWith('<!--') ||
+                    trimmedToken.startsWith('<!')
+                ) {
+                    continue;
+                }
+
+                const closingTagMatch = trimmedToken.match(/^<\s*\/\s*([\w:.-]+)[^>]*>$/);
+                if (closingTagMatch) {
+                    const closingTag = closingTagMatch[1];
+                    const stackIndex = stack.map((item) => item.tagName).lastIndexOf(closingTag);
+
+                    if (stackIndex >= 0) {
+                        stack.splice(stackIndex, 1);
+                    }
+
+                    continue;
+                }
+
+                const openTagMatch = trimmedToken.match(/^<\s*([\w:.-]+)(\s[^>]*)?\s*(\/?)>$/);
+                if (!openTagMatch) {
+                    continue;
+                }
+
+                const tagName = openTagMatch[1];
+                const isSelfClosing = openTagMatch[3] === '/';
+                const level = stack.length;
+                const parentId = stack.length > 0 ? stack[stack.length - 1].id : null;
+                const path = [...stack.map((item) => item.tagName), tagName].join('/');
+                const id = `${tagName}-${lineIndex + 1}-${entries.length}`;
+
+                entries.push({
+                    id,
+                    label: tagName,
+                    level,
+                    lineNumber: lineIndex + 1,
+                    path,
+                    parentId,
+                    hasChildren: false,
+                });
+
+                if (!isSelfClosing) {
+                    stack.push({ id, tagName });
+                }
+
+                if (entries.length >= maxEntries) {
+                    const parentIds = new Set(entries.filter((entry) => entry.parentId).map((entry) => entry.parentId));
+                    const collapsedState: Record<string, boolean> = {};
+
+                    entries.forEach((entry) => {
+                        entry.hasChildren = parentIds.has(entry.id);
+                        if (entry.hasChildren) {
+                            collapsedState[entry.id] = true;
+                        }
+                    });
+
+                    xmlTableOfContents.value = entries;
+                    collapsedTocEntries.value = collapsedState;
+                    return;
+                }
+            }
+        }
+
+        const parentIds = new Set(entries.filter((entry) => entry.parentId).map((entry) => entry.parentId));
+        const collapsedState: Record<string, boolean> = {};
+
+        entries.forEach((entry) => {
+            entry.hasChildren = parentIds.has(entry.id);
+            if (entry.hasChildren) {
+                collapsedState[entry.id] = true;
+            }
+        });
+
+        xmlTableOfContents.value = entries;
+        collapsedTocEntries.value = collapsedState;
     }
 
     function formatXML(xml: string): string {
@@ -383,6 +557,95 @@
         box-sizing: border-box;
     }
 
+    .xml-toc {
+        width: 260px;
+        min-width: 220px;
+        border-right: 1px solid #ccc;
+        background-color: #fafafa;
+        overflow-y: auto;
+        overflow-x: hidden;
+        height: 100%;
+        box-sizing: border-box;
+        padding: 8px 0;
+    }
+
+    .xml-toc-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: #555;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        padding: 0 10px 8px 10px;
+    }
+
+    .xml-toc-item {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding-right: 6px;
+    }
+
+    .xml-toc-toggle {
+        border: none;
+        background: transparent;
+        width: 24px;
+        min-width: 24px;
+        height: 28px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        color: #555;
+    }
+
+    .xml-toc-toggle:hover {
+        color: #0d47a1;
+    }
+
+    .xml-toc-toggle-placeholder {
+        width: 24px;
+        min-width: 24px;
+        height: 28px;
+    }
+
+    .xml-toc-link {
+        width: 100%;
+        border: none;
+        background: transparent;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        color: #333;
+        text-align: left;
+        cursor: pointer;
+        font-size: 13px;
+        border-radius: 4px;
+    }
+
+    .xml-toc-link:hover {
+        background-color: rgba(25, 118, 210, 0.1);
+    }
+
+    .xml-toc-item-active {
+        background-color: rgba(25, 118, 210, 0.16);
+        color: #0d47a1;
+        font-weight: 600;
+    }
+
+    .xml-toc-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .xml-toc-line {
+        font-size: 12px;
+        color: #777;
+        flex-shrink: 0;
+    }
+
     .line-numbers {
         padding: 16px 8px 16px 8px;
         text-align: right;
@@ -390,7 +653,9 @@
         border-right: 1px solid #ccc;
         color: #666;
         user-select: none;
-        min-width: 40px;
+        width: 64px;
+        min-width: 64px;
+        flex-shrink: 0;
         font-size: 14px;
         line-height: 1.5;
         overflow-x: hidden;
